@@ -1,12 +1,15 @@
 Changelog
 
 All notable changes to Advanced Watermark TG Bot are listed here.
-
+version 4
+Access token added (URL shortener sites and ads).
 Version 3 (Coming Soon)
 Planned
-Access token added (URL shortener sites and ads).
-Version 2 (Coming Soon)
-Planned
+/stats command added
+/limits added for normal users 
+/premium limits added for some special users
+
+Version 2
 Auto delete function added.
 Bot UI updated.
 Version 1
