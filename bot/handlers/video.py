@@ -12,6 +12,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.config import settings
 from bot.database import db
+from bot.database.db import FREE_DAILY_LIMIT
 from bot.services.ffmpeg import burn_watermark, extract_thumbnail, probe_video
 from bot.services.progress import CancelledError, ProgressTracker
 from bot.services.queue import VideoJob, job_queue
@@ -82,7 +83,27 @@ def register_video_handlers(app: Client) -> None:
             )
             return
 
+        # Check daily quota for free users (Owner & Premium users get unlimited usage)
         user_jobs = job_queue.get_user_jobs(user_id)
+        allowed, remaining, is_prem = await db.can_process_file(user_id)
+        if not allowed:
+            await message.reply_text(
+                f"🚫 **Daily Limit Reached ({FREE_DAILY_LIMIT}/{FREE_DAILY_LIMIT})**\n\n"
+                f"Free users can process up to **{FREE_DAILY_LIMIT} files per day**.\n"
+                "Upgrade to **Premium** for unlimited daily usage, or try again tomorrow!",
+                quote=True,
+            )
+            return
+
+        if not is_prem and len(user_jobs) >= remaining:
+            await message.reply_text(
+                f"⏳ **Daily Quota Reserved**\n\n"
+                f"You have **{remaining}** free upload(s) left today and already have "
+                f"**{len(user_jobs)}** video(s) currently processing in the queue.",
+                quote=True,
+            )
+            return
+
         if len(user_jobs) >= settings.MAX_USER_QUEUE:
             await message.reply_text(
                 f"⏳ **Queue limit reached ({settings.MAX_USER_QUEUE} jobs).**\n"
@@ -165,7 +186,6 @@ def register_video_handlers(app: Client) -> None:
                 total_elapsed = time_formatter(time.monotonic() - job_start)
                 out_size = output_path.stat().st_size
 
-                # ADDED: Auto-delete notice conditionally appended to caption
                 caption = (
                     f"✅ **Watermark Applied!**\n\n"
                     f"🏷 **Text:** `{user_cfg.watermark_text}`\n"
@@ -191,9 +211,9 @@ def register_video_handlers(app: Client) -> None:
                 if job.cancel_event.is_set() or sent_msg is None:
                     raise CancelledError("Upload cancelled by user.")
 
-                # ==========================================
-                # NEW AUTO-DELETE LOGIC BINDING
-                # ==========================================
+                # Record daily usage & total processed count only after successful upload
+                await db.record_usage(job.user_id)
+
                 # Assign the successful upload to the job so the queue manager deletes it later
                 job.final_message = sent_msg
 
