@@ -3,6 +3,7 @@ Changelog
 All notable changes to Advanced Watermark TG Bot are listed here.
 version 4
 Access token added (URL shortener sites and ads).
+
 Version 3 (Coming Soon)
 Planned
 /stats command added
@@ -12,6 +13,7 @@ Planned
 Version 2
 Auto delete function added.
 Bot UI updated.
+
 Version 1
 Features
 Add the user's watermark text to their video while keeping the original video format.
