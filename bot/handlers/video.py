@@ -12,7 +12,6 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.config import settings
 from bot.database import db
-from bot.database.db import FREE_DAILY_LIMIT
 from bot.services.ffmpeg import burn_watermark, extract_thumbnail, probe_video
 from bot.services.progress import CancelledError, ProgressTracker
 from bot.services.queue import VideoJob, job_queue
@@ -74,25 +73,47 @@ def register_video_handlers(app: Client) -> None:
             )
             return
 
-        if file_size <= 0 or file_size > settings.MAX_FILE_SIZE:
+        # Check daily quota & normal user limits (Owner & Premium users get full access)
+        bot_cfg = await db.get_bot_settings()
+        user_jobs = job_queue.get_user_jobs(user_id)
+        allowed, remaining, is_prem = await db.can_process_file(user_id)
+
+        max_file_bytes = settings.MAX_FILE_SIZE
+        if not is_prem and bot_cfg.free_max_file_mb > 0:
+            max_file_bytes = min(
+                settings.MAX_FILE_SIZE, bot_cfg.free_max_file_mb * 1024 * 1024
+            )
+
+        if file_size <= 0 or file_size > max_file_bytes:
+            extra_hint = (
+                f"\n\n⭐ **Premium users** can upload up to `{humanbytes(settings.MAX_FILE_SIZE)}`."
+                if not is_prem and max_file_bytes < settings.MAX_FILE_SIZE
+                else ""
+            )
             await message.reply_text(
                 f"❌ **File too large!**\n"
-                f"Maximum allowed size is `{humanbytes(settings.MAX_FILE_SIZE)}`, "
-                f"but your file is `{humanbytes(file_size)}`.",
+                f"Maximum allowed size is `{humanbytes(max_file_bytes)}`, "
+                f"but your file is `{humanbytes(file_size)}`.{extra_hint}",
                 quote=True,
             )
             return
 
-        # Check daily quota for free users (Owner & Premium users get unlimited usage)
-        user_jobs = job_queue.get_user_jobs(user_id)
-        allowed, remaining, is_prem = await db.can_process_file(user_id)
         if not allowed:
-            await message.reply_text(
-                f"🚫 **Daily Limit Reached ({FREE_DAILY_LIMIT}/{FREE_DAILY_LIMIT})**\n\n"
-                f"Free users can process up to **{FREE_DAILY_LIMIT} files per day**.\n"
-                "Upgrade to **Premium** for unlimited daily usage, or try again tomorrow!",
-                quote=True,
-            )
+            daily_limit = bot_cfg.free_daily_limit
+            if daily_limit == 0:
+                await message.reply_text(
+                    "🚫 **Free Access Currently Disabled**\n\n"
+                    "Normal users cannot process videos right now (`0/day`).\n"
+                    "Upgrade to **Premium** to use the bot!",
+                    quote=True,
+                )
+            else:
+                await message.reply_text(
+                    f"🚫 **Daily Limit Reached ({daily_limit}/{daily_limit})**\n\n"
+                    f"Free users can process up to **{daily_limit} file(s) per day**.\n"
+                    "Upgrade to **Premium** for unlimited daily usage, or try again tomorrow!",
+                    quote=True,
+                )
             return
 
         if not is_prem and len(user_jobs) >= remaining:
@@ -104,9 +125,14 @@ def register_video_handlers(app: Client) -> None:
             )
             return
 
-        if len(user_jobs) >= settings.MAX_USER_QUEUE:
+        max_queue = (
+            bot_cfg.free_max_queue
+            if (not is_prem and bot_cfg.free_max_queue > 0)
+            else settings.MAX_USER_QUEUE
+        )
+        if len(user_jobs) >= max_queue:
             await message.reply_text(
-                f"⏳ **Queue limit reached ({settings.MAX_USER_QUEUE} jobs).**\n"
+                f"⏳ **Queue limit reached ({max_queue} jobs).**\n"
                 "Please wait for your current videos to finish or use `/cancel`.",
                 quote=True,
             )
