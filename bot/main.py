@@ -12,6 +12,7 @@ from pyrogram import Client
 from bot.config import settings
 from bot.database import db
 from bot.handlers import register_all_handlers
+from bot.handlers.admin import sync_bot_commands
 from bot.services.queue import job_queue
 from bot.utils.disk import init_temp_root
 
@@ -58,6 +59,7 @@ async def run_bot() -> None:
     await app.start()
     me = await app.get_me()
     logger.info("Bot started as @%s (ID: %d)", me.username, me.id)
+    await sync_bot_commands(app)
     job_queue.start_workers()
 
     await stop_event.wait()
