@@ -6,8 +6,9 @@ A high-performance, asynchronous Telegram bot built with **Pyrogram** and **FFmp
 
 ## ✨ Features
 
-- **⭐ Premium & Daily Quota System (New!):** Free users can process up to **3 videos per day** (automatically resetting at UTC midnight), while **Premium users** (30-day or 60-day stackable plans) enjoy **unlimited** daily usage.
-- **🛠 Interactive Admin Control Panel (New!):** Manage your bot directly inside Telegram via `/admin` with inline buttons to grant 30d/60d premium, revoke access, inspect user quotas (via User ID or forwarded message), and monitor live stats.
+- **⭐ Premium & Configurable Normal User Limits:** Free users are subject to admin-configurable daily video limits (default `3/day`, resetting at UTC midnight), max file size, and queue limits, while **Premium users** enjoy **unlimited** daily usage and full limits.
+- **📢 Dynamic Force-Subscribe:** Add or remove one or multiple Force-Sub channels directly from Telegram after deployment (plus optional Premium bypass), seeded from `FORCE_SUB_CHANNEL` if set.
+- **🛠 Interactive Admin Control Panel:** Manage Force-Sub channels, Premium users (7d/30d/60d/365d/custom & active list), Normal User Limits, user bans/quotas, and live stats via `/admin` or slash commands.
 - **🗑️ Auto-Delete System:** Keeps your bot and server clean by automatically deleting the user's original video and the bot's final output message after a configurable timer.
 - **🎨 Custom Watermarking:** Burn text watermarks directly into videos with customizable text, position, font size, color, opacity, and moving watermark support.
 - **⚡ Smart Job Queue:** Bounded async queue with per-user limits and queue-bypass protection to prevent server overload and crashes.
@@ -27,12 +28,22 @@ A high-performance, asynchronous Telegram bot built with **Pyrogram** and **FFmp
 ### Admin Commands (`OWNER_ID` Only)
 | Command | Description |
 |---|---|
-| `/admin` | Open the interactive Admin Control Panel (add/remove 30d & 60d premium, inspect user info, refresh stats). |
-| `/stats` | View total users, active premium users, banned users, running/queued jobs, free disk space, and uptime. |
-| `/addprem <user_id> [days]` | Grant or extend premium access (defaults to `30` days if omitted). |
-| `/removeprem <user_id>` | Immediately revoke a user's premium access. |
-| `/ban <user_id>` | Ban a user and cancel their active jobs. |
-| `/unban <user_id>` | Unban a previously banned user. |
+| `/admin` / `/panel` | Open the interactive Admin Control Panel (Force-Sub, Premium, Normal User Limits, User Manager, Stats). |
+| `/adminhelp` | Show the full admin command reference inside Telegram. |
+| `/stats` | View total users, active premium users, banned users, Force-Sub channels, limits, and uptime. |
+| `/fsub` | View Force-Sub status and active channels. |
+| `/addfsub <@channel\|-100ID>` | Add a Force-Sub channel dynamically after deployment. |
+| `/delfsub <@channel\|-100ID\|all>` | Remove a Force-Sub channel or clear all channels. |
+| `/addprem <user_id\|@user> [days]` | Grant or extend premium access (defaults to `30` days if omitted). |
+| `/removeprem <user_id\|@user>` | Immediately revoke a user's premium access. |
+| `/premusers` | List active premium users and their expiry timestamps. |
+| `/setlimit <count>` | Set normal users' daily video limit (`0` disables free tier). |
+| `/setsize <mb>` | Set normal users' max file size in MB (`0` restores default `MAX_FILE_SIZE`). |
+| `/setqueue <count>` | Set normal users' max concurrent queue (`0` restores default `MAX_USER_QUEUE`). |
+| `/resetquota <user_id\|@user>` | Reset a user's daily used quota back to `0`. |
+| `/userinfo <user_id\|@user>` | Inspect a user's plan, daily quota, total processed, and ban status. |
+| `/ban <user_id\|@user>` | Ban a user and cancel their active jobs. |
+| `/unban <user_id\|@user>` | Unban a previously banned user. |
 | `/broadcast` | Reply to any message with `/broadcast` to forward it to all registered users. |
 
 ## ⚙️ Environment Variables
