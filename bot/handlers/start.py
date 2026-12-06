@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pyrogram import Client, filters
+from pyrogram.errors import MessageNotModified
 from pyrogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -10,9 +11,11 @@ from pyrogram.types import (
     Message,
 )
 
+from bot.config import settings
 from bot.database import db
+from bot.handlers.admin import sync_bot_commands
 from bot.services.queue import job_queue
-from bot.utils.decorators import check_user_access
+from bot.utils.decorators import check_user_access, get_missing_force_sub_markup
 
 WELCOME_TEXT = (
     "👋 **Welcome to the Video Watermark Bot!**\n\n"
@@ -37,21 +40,62 @@ def register_start_handlers(app: Client) -> None:
 
     @app.on_message(filters.command(["start", "help"]) & filters.private)
     @check_user_access
-    async def start_handler(_: Client, message: Message) -> None:
-        user_cfg = await db.get_user(message.from_user.id)
-        keyboard = InlineKeyboardMarkup(
+    async def start_handler(client: Client, message: Message) -> None:
+        user_id = message.from_user.id
+        user_cfg = await db.get_user(user_id)
+        bot_cfg = await db.get_bot_settings()
+        _, remaining, is_prem = await db.can_process_file(user_id)
+
+        if user_id == settings.OWNER_ID:
+            await sync_bot_commands(client)
+            plan_line = "👑 **Plan:** `Owner (Unlimited)`"
+        elif is_prem:
+            plan_line = "⭐ **Plan:** `Premium (Unlimited)`"
+        else:
+            plan_line = f"🆓 **Daily Quota:** `{remaining} / {bot_cfg.free_daily_limit}` remaining today"
+
+        rows = [
             [
-                [
-                    InlineKeyboardButton("⚙️ Open Settings", callback_data="settings:open"),
-                    InlineKeyboardButton("🖼 Preview Style", callback_data="settings:preview"),
-                ]
+                InlineKeyboardButton("⚙️ Open Settings", callback_data="settings:open"),
+                InlineKeyboardButton("🖼 Preview Style", callback_data="settings:preview"),
             ]
-        )
+        ]
+        if user_id == settings.OWNER_ID:
+            rows.append(
+                [InlineKeyboardButton("🛠 Admin Control Panel", callback_data="adm:home")]
+            )
+
         await message.reply_text(
             f"{WELCOME_TEXT}\n\n"
-            f"🏷 **Current Watermark:** `{user_cfg.watermark_text}`",
-            reply_markup=keyboard,
+            f"🏷 **Current Watermark:** `{user_cfg.watermark_text}`\n"
+            f"{plan_line}",
+            reply_markup=InlineKeyboardMarkup(rows),
             quote=True,
+        )
+
+    @app.on_callback_query(filters.regex(r"^fsub:verify$"))
+    async def fsub_verify_callback(client: Client, query: CallbackQuery) -> None:
+        user_id = query.from_user.id
+        user_cfg = await db.get_user(user_id)
+        if user_cfg.banned and user_id != settings.OWNER_ID:
+            await query.answer("🚫 You are banned from using this bot.", show_alert=True)
+            return
+
+        missing_markup = await get_missing_force_sub_markup(client, user_id)
+        if missing_markup is not None:
+            await query.answer(
+                "⚠️ You haven't joined all required channel(s) yet!", show_alert=True
+            )
+            try:
+                await query.message.edit_reply_markup(reply_markup=missing_markup)
+            except MessageNotModified:
+                pass
+            return
+
+        await query.answer("✅ Verified!", show_alert=False)
+        await query.message.edit_text(
+            "✅ **Verification Successful!**\n\n"
+            "You can now send any video or use `/start` and `/settings`."
         )
 
     @app.on_message(filters.command("setwatermark") & filters.private)
