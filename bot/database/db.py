@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
@@ -22,6 +22,7 @@ VALID_FONT_SIZES = (18, 24, 32, 48, 64)
 VALID_OPACITIES = (0.3, 0.5, 0.75, 1.0)
 
 FREE_DAILY_LIMIT = 3
+BOT_CONFIG_KEY = "global"
 
 
 def _today_utc() -> str:
@@ -75,6 +76,39 @@ class UserSettings:
         )
 
 
+def _default_force_sub_channels() -> list[str]:
+    raw = settings.FORCE_SUB_CHANNEL.strip()
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+@dataclass
+class BotSettings:
+    """Global bot-level settings manageable by the admin after deployment."""
+
+    force_sub_channels: list[str] = field(default_factory=list)
+    force_sub_premium_bypass: bool = False
+    free_daily_limit: int = FREE_DAILY_LIMIT
+    free_max_file_mb: int = 0  # 0 = use global settings.MAX_FILE_SIZE
+    free_max_queue: int = 0  # 0 = use global settings.MAX_USER_QUEUE
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> BotSettings:
+        raw_channels = data.get("force_sub_channels", [])
+        channels = [str(ch).strip() for ch in raw_channels if str(ch).strip()]
+        return cls(
+            force_sub_channels=channels,
+            force_sub_premium_bypass=bool(data.get("force_sub_premium_bypass", False)),
+            free_daily_limit=max(0, int(data.get("free_daily_limit", FREE_DAILY_LIMIT))),
+            free_max_file_mb=max(0, int(data.get("free_max_file_mb", 0))),
+            free_max_queue=max(0, int(data.get("free_max_queue", 0))),
+        )
+
+
 class Database:
     """Unified async repository using Motor when MONGO_URI is set, else SQLite."""
 
@@ -83,6 +117,7 @@ class Database:
         self._mongo_db: AsyncIOMotorDatabase | None = None
         self._sqlite_conn: aiosqlite.Connection | None = None
         self._using_mongo: bool = bool(settings.MONGO_URI)
+        self._bot_settings_cache: BotSettings | None = None
 
     async def connect(self) -> None:
         """Initialize the underlying database connection and indexes."""
@@ -93,6 +128,7 @@ class Database:
             )
             self._mongo_db = self._mongo_client[settings.DB_NAME]
             await self._mongo_db.users.create_index("user_id", unique=True)
+            await self._mongo_db.bot_config.create_index("key", unique=True)
             logger.info("Connected to MongoDB database '%s'.", settings.DB_NAME)
         else:
             logger.warning(
@@ -108,16 +144,109 @@ class Database:
                 )
                 """
             )
+            await self._sqlite_conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bot_config (
+                    key TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL
+                )
+                """
+            )
             await self._sqlite_conn.commit()
+        self._bot_settings_cache = None
 
     async def close(self) -> None:
         """Close open database connections cleanly."""
+        self._bot_settings_cache = None
         if self._mongo_client is not None:
             self._mongo_client.close()
             logger.info("Closed MongoDB connection.")
         if self._sqlite_conn is not None:
             await self._sqlite_conn.close()
             logger.info("Closed SQLite connection.")
+
+    async def get_bot_settings(self) -> BotSettings:
+        """Fetch global bot configuration, seeding from env defaults on first run."""
+        if self._bot_settings_cache is not None:
+            return self._bot_settings_cache
+
+        if self._using_mongo and self._mongo_db is not None:
+            doc = await self._mongo_db.bot_config.find_one({"key": BOT_CONFIG_KEY})
+            if doc:
+                cfg = BotSettings.from_dict(doc)
+            else:
+                cfg = BotSettings(force_sub_channels=_default_force_sub_channels())
+                payload = {"key": BOT_CONFIG_KEY, **cfg.to_dict()}
+                await self._mongo_db.bot_config.insert_one(payload)
+            self._bot_settings_cache = cfg
+            return cfg
+
+        assert self._sqlite_conn is not None
+        async with self._sqlite_conn.execute(
+            "SELECT payload FROM bot_config WHERE key = ?", (BOT_CONFIG_KEY,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                cfg = BotSettings.from_dict(json.loads(row[0]))
+            else:
+                cfg = BotSettings(force_sub_channels=_default_force_sub_channels())
+                await self._sqlite_conn.execute(
+                    "INSERT INTO bot_config (key, payload) VALUES (?, ?)",
+                    (BOT_CONFIG_KEY, json.dumps(cfg.to_dict())),
+                )
+                await self._sqlite_conn.commit()
+        self._bot_settings_cache = cfg
+        return cfg
+
+    async def update_bot_settings(self, **updates: Any) -> BotSettings:
+        """Update global bot configuration fields and persist to database."""
+        current = await self.get_bot_settings()
+        data = current.to_dict()
+        data.update(updates)
+        updated = BotSettings.from_dict(data)
+
+        if self._using_mongo and self._mongo_db is not None:
+            await self._mongo_db.bot_config.update_one(
+                {"key": BOT_CONFIG_KEY},
+                {"$set": {"key": BOT_CONFIG_KEY, **updated.to_dict()}},
+                upsert=True,
+            )
+            self._bot_settings_cache = updated
+            return updated
+
+        assert self._sqlite_conn is not None
+        await self._sqlite_conn.execute(
+            "INSERT OR REPLACE INTO bot_config (key, payload) VALUES (?, ?)",
+            (BOT_CONFIG_KEY, json.dumps(updated.to_dict())),
+        )
+        await self._sqlite_conn.commit()
+        self._bot_settings_cache = updated
+        return updated
+
+    async def add_force_sub_channel(self, channel: str) -> tuple[bool, BotSettings]:
+        """Add a channel to the Force-Sub list. Returns (added, updated_settings)."""
+        normalized = channel.strip()
+        cfg = await self.get_bot_settings()
+        existing_lower = {ch.lower() for ch in cfg.force_sub_channels}
+        if normalized.lower() in existing_lower:
+            return False, cfg
+        new_list = [*cfg.force_sub_channels, normalized]
+        updated = await self.update_bot_settings(force_sub_channels=new_list)
+        return True, updated
+
+    async def remove_force_sub_channel(self, channel: str) -> tuple[bool, BotSettings]:
+        """Remove a channel from the Force-Sub list. Returns (removed, updated_settings)."""
+        target = channel.strip().lower()
+        cfg = await self.get_bot_settings()
+        new_list = [ch for ch in cfg.force_sub_channels if ch.lower() != target]
+        if len(new_list) == len(cfg.force_sub_channels):
+            return False, cfg
+        updated = await self.update_bot_settings(force_sub_channels=new_list)
+        return True, updated
+
+    async def clear_force_sub_channels(self) -> BotSettings:
+        """Remove all Force-Sub channels."""
+        return await self.update_bot_settings(force_sub_channels=[])
 
     async def get_user(self, user_id: int) -> UserSettings:
         """Fetch user settings or create default settings if the user is new."""
@@ -179,6 +308,12 @@ class Database:
         """Revoke premium access immediately."""
         await self.update_user(user_id, premium_until=0.0)
 
+    async def reset_daily_quota(self, user_id: int) -> UserSettings:
+        """Reset a user's daily processed count to 0 for today."""
+        return await self.update_user(
+            user_id, daily_count=0, last_reset_date=_today_utc()
+        )
+
     async def can_process_file(self, user_id: int) -> tuple[bool, int, bool]:
         """
         Check if a user can watermark a file right now.
@@ -195,7 +330,9 @@ class Database:
         if user.last_reset_date != today:
             user = await self.update_user(user_id, daily_count=0, last_reset_date=today)
 
-        remaining = max(0, FREE_DAILY_LIMIT - user.daily_count)
+        bot_cfg = await self.get_bot_settings()
+        daily_limit = max(0, bot_cfg.free_daily_limit)
+        remaining = max(0, daily_limit - user.daily_count)
         return remaining > 0, remaining, False
 
     async def record_usage(self, user_id: int) -> int:
@@ -214,7 +351,32 @@ class Database:
         )
         if user_id == settings.OWNER_ID or updated.is_premium:
             return -1
-        return max(0, FREE_DAILY_LIMIT - updated.daily_count)
+        bot_cfg = await self.get_bot_settings()
+        daily_limit = max(0, bot_cfg.free_daily_limit)
+        return max(0, daily_limit - updated.daily_count)
+
+    async def get_premium_users(self, limit: int = 50) -> list[UserSettings]:
+        """Return active premium users sorted by expiry descending."""
+        now = time.time()
+        users: list[UserSettings] = []
+        if self._using_mongo and self._mongo_db is not None:
+            cursor = (
+                self._mongo_db.users.find({"premium_until": {"$gt": now}})
+                .sort("premium_until", -1)
+                .limit(limit)
+            )
+            async for doc in cursor:
+                users.append(UserSettings.from_dict(doc))
+            return users
+
+        assert self._sqlite_conn is not None
+        async with self._sqlite_conn.execute("SELECT payload FROM users") as cursor:
+            async for (payload_str,) in cursor:
+                data = json.loads(payload_str)
+                if float(data.get("premium_until", 0.0)) > now:
+                    users.append(UserSettings.from_dict(data))
+        users.sort(key=lambda u: u.premium_until, reverse=True)
+        return users[:limit]
 
     async def get_stats(self) -> tuple[int, int]:
         """Return (total_users, banned_users)."""
