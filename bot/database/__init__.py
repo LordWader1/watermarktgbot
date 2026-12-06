@@ -1,5 +1,5 @@
 """Database package exposing the singleton database instance."""
 
-from bot.database.db import Database, UserSettings, db
+from bot.database.db import BotSettings, Database, UserSettings, db
 
-__all__ = ["Database", "UserSettings", "db"]
+__all__ = ["BotSettings", "Database", "UserSettings", "db"]
