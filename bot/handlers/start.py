@@ -14,6 +14,7 @@ from pyrogram.types import (
 from bot.config import settings
 from bot.database import db
 from bot.handlers.admin import sync_bot_commands
+from bot.handlers.video import cancel_pending_rename
 from bot.services.queue import job_queue
 from bot.utils.decorators import check_user_access, get_missing_force_sub_markup
 
@@ -25,7 +26,8 @@ WELCOME_TEXT = (
     "1️⃣ Set your text: `/setwatermark MyChannel`\n"
     "2️⃣ Customize look & position: `/settings`\n"
     "3️⃣ Preview your style: `/preview`\n"
-    "4️⃣ Send or forward any video (or video document)!\n\n"
+    "4️⃣ Send or forward any video (or video document)!\n"
+    "5️⃣ Reply with a new file name (or tap **Keep Original Name**) to start watermarking!\n\n"
     "**Available Commands:**\n"
     "• `/setwatermark <text>` — Save your custom watermark text\n"
     "• `/settings` — Configure position, size, color, opacity & scrolling\n"
@@ -129,9 +131,19 @@ def register_start_handlers(app: Client) -> None:
     @app.on_message(filters.command("cancel") & filters.private)
     @check_user_access
     async def cancel_command_handler(_: Client, message: Message) -> None:
-        cancelled_count = job_queue.cancel_user_jobs(message.from_user.id)
-        if cancelled_count == 0:
+        user_id = message.from_user.id
+        had_pending_rename = await cancel_pending_rename(user_id)
+        cancelled_count = job_queue.cancel_user_jobs(user_id)
+        if cancelled_count == 0 and not had_pending_rename:
             await message.reply_text("ℹ️ You have no active or queued jobs to cancel.", quote=True)
+        elif cancelled_count == 0 and had_pending_rename:
+            await message.reply_text("🛑 Cancelled your pending file rename.", quote=True)
+        elif had_pending_rename:
+            await message.reply_text(
+                f"🛑 Cancelled your pending rename and **{cancelled_count}** job(s), "
+                "and cleaned up temporary files.",
+                quote=True,
+            )
         else:
             await message.reply_text(
                 f"🛑 Cancelled **{cancelled_count}** job(s) and cleaned up temporary files.",
