@@ -10,6 +10,7 @@ A high-performance, asynchronous Telegram bot built with **Pyrogram** and **FFmp
 - **📢 Dynamic Force-Subscribe:** Add or remove one or multiple Force-Sub channels directly from Telegram after deployment (plus optional Premium bypass), seeded from `FORCE_SUB_CHANNEL` if set.
 - **🛠 Interactive Admin Control Panel:** Manage Force-Sub channels, Premium users (7d/30d/60d/365d/custom & active list), Normal User Limits, user bans/quotas, and live stats via `/admin` or slash commands.
 - **🗑️ Auto-Delete System:** Keeps your bot and server clean by automatically deleting the user's original video and the bot's final output message after a configurable timer.
+- **✏️ Rename Before Watermarking:** Prompts users for a custom output file name right after they send a video (with a one-tap **Keep Original Name** option) before downloading and watermarking begins.
 - **🎨 Custom Watermarking:** Burn text watermarks directly into videos with customizable text, position, font size, color, opacity, and moving watermark support.
 - **⚡ Smart Job Queue:** Bounded async queue with per-user limits and queue-bypass protection to prevent server overload and crashes.
 - **📊 Live Progress Tracking:** Dynamic, editing status messages showing real-time download, FFmpeg encoding, and upload ETA.
