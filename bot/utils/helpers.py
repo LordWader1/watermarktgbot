@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import re
 from pathlib import Path
 
 from pyrogram.types import Message
+
+MAX_FILENAME_STEM_LENGTH = 100
 
 ALLOWED_VIDEO_EXTENSIONS = {
     ".mp4",
@@ -56,10 +59,88 @@ def render_progress_bar(percentage: float, length: int = 12) -> str:
     return f"[{'█' * filled}{'░' * empty}]"
 
 
+@dataclass(frozen=True)
+class RenamedFilenames:
+    """Display and filesystem-safe input/output filenames for a video job."""
+
+    display_name: str
+    disk_input_name: str
+    disk_output_name: str
+
+
 def sanitize_filename(name: str) -> str:
     """Sanitize an arbitrary filename so it is safe on POSIX filesystems."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
     return cleaned or "video.mp4"
+
+
+def _resolve_video_ext(filename: str) -> str:
+    """Return the normalized video extension from filename, defaulting to .mp4."""
+    ext = Path(filename).suffix.lower()
+    return ext if ext in ALLOWED_VIDEO_EXTENSIONS else ".mp4"
+
+
+def _make_disk_stem(stem: str) -> str:
+    """Build a filesystem-safe ASCII stem capped well below POSIX filename limits."""
+    disk_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._")
+    disk_stem = disk_stem[:MAX_FILENAME_STEM_LENGTH].rstrip("._")
+    return disk_stem or "video"
+
+
+def build_renamed_filenames(
+    raw_name: str, original_filename: str
+) -> tuple[RenamedFilenames | None, str | None]:
+    """
+    Validate and build display + disk-safe filenames from user-supplied text.
+    Always outputs .mp4 to match the FFmpeg container while preserving the
+    original extension on the downloaded input file.
+    """
+    orig_ext = _resolve_video_ext(original_filename)
+
+    cleaned = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]+', " ", raw_name)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return None, "Invalid file name. Please include letters or numbers."
+
+    # Check extension before stripping leading dots so inputs like ".mp4" or "..mp4" are rejected
+    stem = cleaned.rstrip(" .")
+    lower_stem = stem.lower()
+    for ext in ALLOWED_VIDEO_EXTENSIONS:
+        if lower_stem.endswith(ext):
+            stem = stem[: -len(ext)]
+            break
+
+    stem = stem.strip(" .")
+    if not stem:
+        return None, "Invalid file name. Please enter a name before the extension."
+
+    if len(stem) > MAX_FILENAME_STEM_LENGTH:
+        return (
+            None,
+            f"File name must be {MAX_FILENAME_STEM_LENGTH} characters or fewer.",
+        )
+
+    disk_stem = _make_disk_stem(stem)
+    return (
+        RenamedFilenames(
+            display_name=f"{stem}.mp4",
+            disk_input_name=f"in_{disk_stem}{orig_ext}",
+            disk_output_name=f"out_{disk_stem}.mp4",
+        ),
+        None,
+    )
+
+
+def build_default_output_names(original_filename: str) -> RenamedFilenames:
+    """Build display and disk-safe filenames while keeping the original file stem."""
+    orig_ext = _resolve_video_ext(original_filename)
+    stem = Path(original_filename).stem.strip(" .") or "video"
+    disk_stem = _make_disk_stem(stem)
+    return RenamedFilenames(
+        display_name=f"{stem}.mp4",
+        disk_input_name=f"in_{disk_stem}{orig_ext}",
+        disk_output_name=f"out_{disk_stem}.mp4",
+    )
 
 
 def extract_video_media(message: Message) -> tuple[object | None, str, int]:
